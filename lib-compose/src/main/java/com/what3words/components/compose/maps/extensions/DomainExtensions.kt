@@ -155,24 +155,26 @@ internal fun List<W3WCoordinates>.toGridSegments(): List<List<W3WCoordinates>> {
 
 /**
  * Joins grid lines into as few polylines as possible, for providers where each polyline is its own
- * map object. Lines are only joined along the grid's edge: at a what3words grid seam they don't
- * line up, and joining them would draw a diagonal across the map.
+ * map object. Lines are only joined along the grid's outer edge: at a what3words grid seam they
+ * don't line up, and a join there would show across the map.
  */
 internal fun List<W3WCoordinates>.toGridPaths(): List<List<W3WCoordinates>> {
-    val paths = mutableListOf<MutableList<W3WCoordinates>>()
+    if (isEmpty()) return emptyList()
+    val edgeLats = setOf(minOf { it.lat }, maxOf { it.lat })
+    val edgeLngs = setOf(minOf { it.lng }, maxOf { it.lng })
 
+    fun W3WCoordinates.joinsOnEdgeWith(other: W3WCoordinates): Boolean =
+        (lat == other.lat && lat in edgeLats) || (lng == other.lng && lng in edgeLngs)
+
+    val paths = mutableListOf<MutableList<W3WCoordinates>>()
     for ((start, end) in toGridSegments()) {
         val last = paths.lastOrNull()?.last()
         when {
             last == null -> paths.add(mutableListOf(start, end))
-            last.isAxisAlignedWith(start) -> paths.last().apply { add(start); add(end) }
-            last.isAxisAlignedWith(end) -> paths.last().apply { add(end); add(start) }
+            last.joinsOnEdgeWith(start) -> paths.last().apply { add(start); add(end) }
+            last.joinsOnEdgeWith(end) -> paths.last().apply { add(end); add(start) }
             else -> paths.add(mutableListOf(start, end))
         }
     }
     return paths
-}
-
-private fun W3WCoordinates.isAxisAlignedWith(other: W3WCoordinates): Boolean {
-    return lat == other.lat || lng == other.lng
 }

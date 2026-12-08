@@ -155,8 +155,8 @@ fun W3WGoogleMapDrawer(
  * horizontal and vertical lines that form the what3words square boundaries. The grid lines
  * provide visual reference for the what3words addressing system's geographic divisions.
  *
- * @param verticalLines List of coordinates representing vertical grid lines
- * @param horizontalLines List of coordinates representing horizontal grid lines
+ * @param verticalLines Vertical grid line endpoints, each consecutive pair being one line
+ * @param horizontalLines Horizontal grid line endpoints, each consecutive pair being one line
  * @param gridLineColor Color to use when drawing the grid lines
  * @param gridLineWidth Width of the rendered grid lines
  * @param onGridDrawn Callback invoked after grid lines are rendered

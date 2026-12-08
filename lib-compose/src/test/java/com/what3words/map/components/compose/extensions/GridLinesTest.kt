@@ -43,8 +43,29 @@ class GridLinesTest {
         vertical(lng = 3.5, south = 2.0, north = 4.0),
     )
 
+    /** The same seam with two lines per band, which the serpentine order joins across the seam. */
+    private val gridWithSeamEvenBands = listOf(
+        vertical(lng = 1.0, south = 0.0, north = 2.0),
+        vertical(lng = 2.0, south = 0.0, north = 2.0),
+        vertical(lng = 1.5, south = 2.0, north = 4.0),
+        vertical(lng = 2.5, south = 2.0, north = 4.0),
+    )
+
     private fun List<W3WCoordinates>.hasNoDiagonal(): Boolean =
         zipWithNext().all { (a, b) -> a.lat == b.lat || a.lng == b.lng }
+
+    /** Every join between two grid lines in [paths] lies on the outer edge of [grid]. */
+    private fun joinsAreOnOuterEdge(paths: List<List<W3WCoordinates>>, grid: List<W3WLine>): Boolean {
+        val ends = grid.flatMap { listOf(it.start, it.end) }
+        val edgeLats = setOf(ends.minOf { it.lat }, ends.maxOf { it.lat })
+        return paths.all { path ->
+            path.drop(1).chunked(2).filter { it.size == 2 }.all { (a, b) ->
+                a.lat == b.lat && a.lat in edgeLats
+            }
+        }
+    }
+
+    private fun List<List<W3WCoordinates>>.lineCount() = sumOf { it.size } / 2
 
     @Test
     fun `segments contain every grid line exactly once`() {
@@ -82,12 +103,13 @@ class GridLinesTest {
     }
 
     @Test
-    fun `paths are split at a grid seam and never contain a diagonal`() {
-        val paths = gridWithSeam.computeVerticalLines().toGridPaths()
+    fun `paths join lines only on the outer edge across a grid seam`() {
+        listOf(gridWithSeam, gridWithSeamEvenBands).forEach { grid ->
+            val paths = grid.computeVerticalLines().toGridPaths()
 
-        assertEquals(2, paths.size)
-        assertTrue(paths.all { it.hasNoDiagonal() })
-        assertEquals(gridWithSeam.size * 2, paths.sumOf { it.size })
+            assertTrue(joinsAreOnOuterEdge(paths, grid))
+            assertEquals(grid.size, paths.lineCount())
+        }
     }
 
     @Test

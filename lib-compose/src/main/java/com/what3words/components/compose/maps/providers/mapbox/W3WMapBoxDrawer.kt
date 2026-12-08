@@ -161,8 +161,8 @@ fun W3WMapBoxDrawer(
  * This composable draws the what3words grid overlay consisting of horizontal and vertical
  * lines that form the what3words square boundaries.
  *
- * @param verticalLines List of coordinates representing vertical grid lines
- * @param horizontalLines List of coordinates representing horizontal grid lines
+ * @param verticalLines Vertical grid line endpoints, each consecutive pair being one line
+ * @param horizontalLines Horizontal grid line endpoints, each consecutive pair being one line
  * @param gridLineColor Color to use when drawing the grid lines
  * @param gridLineWidth Width of the rendered grid lines
  * @param onGridDrawn Callback invoked after grid lines are rendered
