@@ -11,8 +11,11 @@ import kotlinx.collections.immutable.persistentListOf
  * This class holds the coordinates for the vertical and horizontal lines that
  * form the grid overlay on the map, visually representing the W3W squares.
  *
- * @property verticalLines A list of [W3WCoordinates] representing the vertical grid lines. Defaults to an empty list.
- * @property horizontalLines A list of [W3WCoordinates] representing the horizontal grid lines. Defaults to an empty list.
+ * Both lists hold line endpoints, each consecutive pair being one grid line. Never draw a list as
+ * one continuous line: at a what3words grid seam that draws a diagonal across the map.
+ *
+ * @property verticalLines A list of [W3WCoordinates] where each consecutive pair is one vertical grid line. Defaults to an empty list.
+ * @property horizontalLines A list of [W3WCoordinates] where each consecutive pair is one horizontal grid line. Defaults to an empty list.
  */
 @Immutable
 data class W3WGridLines(

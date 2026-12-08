@@ -27,6 +27,7 @@ import com.google.maps.android.compose.Polyline
 import com.what3words.components.compose.maps.W3WMapDefaults
 import com.what3words.components.compose.maps.extensions.contains
 import com.what3words.components.compose.maps.extensions.id
+import com.what3words.components.compose.maps.extensions.toGridPaths
 import com.what3words.components.compose.maps.mapper.toGoogleLatLng
 import com.what3words.components.compose.maps.models.W3WMarker
 import com.what3words.components.compose.maps.models.W3WMarkerColor
@@ -171,33 +172,25 @@ fun W3WGoogleMapDrawGridLines(
 ) {
     val currentOnGridDrawn by rememberUpdatedState(onGridDrawn)
 
-    val horizontalPolylines = remember(horizontalLines) {
-        horizontalLines.map { LatLng(it.lat, it.lng) }
-    }
-
-    val verticalPolylines = remember(verticalLines) {
-        verticalLines.map { LatLng(it.lat, it.lng) }
+    val gridPolylines = remember(horizontalLines, verticalLines) {
+        (horizontalLines.toGridPaths() + verticalLines.toGridPaths()).map { path ->
+            path.map { LatLng(it.lat, it.lng) }
+        }
     }
 
     LaunchedEffect(Unit) {
         currentOnGridDrawn?.invoke()
     }
 
-    Polyline(
-        points = horizontalPolylines,
-        color = gridLineColor,
-        width = gridLineWidth.toFloatPx(),
-        clickable = false,
-        zIndex = 1f
-    )
-
-    Polyline(
-        points = verticalPolylines,
-        color = gridLineColor,
-        width = gridLineWidth.toFloatPx(),
-        clickable = false,
-        zIndex = 1f
-    )
+    gridPolylines.forEach { points ->
+        Polyline(
+            points = points,
+            color = gridLineColor,
+            width = gridLineWidth.toFloatPx(),
+            clickable = false,
+            zIndex = 1f
+        )
+    }
 }
 
 

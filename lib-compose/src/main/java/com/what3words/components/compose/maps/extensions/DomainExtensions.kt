@@ -147,3 +147,32 @@ internal fun List<W3WLine>.computeHorizontalLines(): List<W3WCoordinates> {
     }
     return computedHorizontalLines
 }
+
+/** One two-point line per grid line from [computeVerticalLines] or [computeHorizontalLines]. */
+internal fun List<W3WCoordinates>.toGridSegments(): List<List<W3WCoordinates>> {
+    return chunked(2).filter { it.size == 2 }
+}
+
+/**
+ * Joins grid lines into as few polylines as possible, for providers where each polyline is its own
+ * map object. Lines are only joined along the grid's edge: at a what3words grid seam they don't
+ * line up, and joining them would draw a diagonal across the map.
+ */
+internal fun List<W3WCoordinates>.toGridPaths(): List<List<W3WCoordinates>> {
+    val paths = mutableListOf<MutableList<W3WCoordinates>>()
+
+    for ((start, end) in toGridSegments()) {
+        val last = paths.lastOrNull()?.last()
+        when {
+            last == null -> paths.add(mutableListOf(start, end))
+            last.isAxisAlignedWith(start) -> paths.last().apply { add(start); add(end) }
+            last.isAxisAlignedWith(end) -> paths.last().apply { add(end); add(start) }
+            else -> paths.add(mutableListOf(start, end))
+        }
+    }
+    return paths
+}
+
+private fun W3WCoordinates.isAxisAlignedWith(other: W3WCoordinates): Boolean {
+    return lat == other.lat || lng == other.lng
+}

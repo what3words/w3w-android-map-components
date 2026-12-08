@@ -19,6 +19,7 @@ import com.google.gson.JsonPrimitive
 import com.mapbox.geojson.Feature
 import com.mapbox.geojson.FeatureCollection
 import com.mapbox.geojson.LineString
+import com.mapbox.geojson.MultiLineString
 import com.mapbox.geojson.Point
 import com.mapbox.geojson.Polygon
 import com.mapbox.maps.MapboxExperimental
@@ -42,6 +43,7 @@ import com.mapbox.maps.plugin.annotation.generated.PointAnnotationOptions
 import com.what3words.components.compose.maps.W3WMapDefaults
 import com.what3words.components.compose.maps.extensions.contains
 import com.what3words.components.compose.maps.extensions.id
+import com.what3words.components.compose.maps.extensions.toGridSegments
 import com.what3words.components.compose.maps.models.W3WMarker
 import com.what3words.components.compose.maps.models.W3WMarkerColor
 import com.what3words.components.compose.maps.state.W3WMapState
@@ -184,8 +186,10 @@ fun W3WMapBoxDrawGridLines(
                 FeatureCollection.fromFeatures(
                     listOf(
                         Feature.fromGeometry(
-                            LineString.fromLngLats(
-                                verticalLines.map { Point.fromLngLat(it.lng, it.lat) }
+                            MultiLineString.fromLngLats(
+                                verticalLines.toGridSegments().map { segment ->
+                                    segment.map { Point.fromLngLat(it.lng, it.lat) }
+                                }
                             )
                         )
                     )
@@ -202,8 +206,10 @@ fun W3WMapBoxDrawGridLines(
                 FeatureCollection.fromFeatures(
                     listOf(
                         Feature.fromGeometry(
-                            LineString.fromLngLats(
-                                horizontalLines.map { Point.fromLngLat(it.lng, it.lat) }
+                            MultiLineString.fromLngLats(
+                                horizontalLines.toGridSegments().map { segment ->
+                                    segment.map { Point.fromLngLat(it.lng, it.lat) }
+                                }
                             )
                         )
                     )
