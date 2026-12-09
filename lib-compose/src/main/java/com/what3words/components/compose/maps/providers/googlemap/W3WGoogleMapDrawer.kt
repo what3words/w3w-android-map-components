@@ -27,6 +27,7 @@ import com.google.maps.android.compose.Polyline
 import com.what3words.components.compose.maps.W3WMapDefaults
 import com.what3words.components.compose.maps.extensions.contains
 import com.what3words.components.compose.maps.extensions.id
+import com.what3words.components.compose.maps.extensions.toGridPaths
 import com.what3words.components.compose.maps.mapper.toGoogleLatLng
 import com.what3words.components.compose.maps.models.W3WMarker
 import com.what3words.components.compose.maps.models.W3WMarkerColor
@@ -154,8 +155,8 @@ fun W3WGoogleMapDrawer(
  * horizontal and vertical lines that form the what3words square boundaries. The grid lines
  * provide visual reference for the what3words addressing system's geographic divisions.
  *
- * @param verticalLines List of coordinates representing vertical grid lines
- * @param horizontalLines List of coordinates representing horizontal grid lines
+ * @param verticalLines Vertical grid line endpoints, each consecutive pair being one line
+ * @param horizontalLines Horizontal grid line endpoints, each consecutive pair being one line
  * @param gridLineColor Color to use when drawing the grid lines
  * @param gridLineWidth Width of the rendered grid lines
  * @param onGridDrawn Callback invoked after grid lines are rendered
@@ -171,33 +172,25 @@ fun W3WGoogleMapDrawGridLines(
 ) {
     val currentOnGridDrawn by rememberUpdatedState(onGridDrawn)
 
-    val horizontalPolylines = remember(horizontalLines) {
-        horizontalLines.map { LatLng(it.lat, it.lng) }
-    }
-
-    val verticalPolylines = remember(verticalLines) {
-        verticalLines.map { LatLng(it.lat, it.lng) }
+    val gridPolylines = remember(horizontalLines, verticalLines) {
+        (horizontalLines.toGridPaths() + verticalLines.toGridPaths()).map { path ->
+            path.map { LatLng(it.lat, it.lng) }
+        }
     }
 
     LaunchedEffect(Unit) {
         currentOnGridDrawn?.invoke()
     }
 
-    Polyline(
-        points = horizontalPolylines,
-        color = gridLineColor,
-        width = gridLineWidth.toFloatPx(),
-        clickable = false,
-        zIndex = 1f
-    )
-
-    Polyline(
-        points = verticalPolylines,
-        color = gridLineColor,
-        width = gridLineWidth.toFloatPx(),
-        clickable = false,
-        zIndex = 1f
-    )
+    gridPolylines.forEach { points ->
+        Polyline(
+            points = points,
+            color = gridLineColor,
+            width = gridLineWidth.toFloatPx(),
+            clickable = false,
+            zIndex = 1f
+        )
+    }
 }
 
 
