@@ -5,7 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -20,48 +19,45 @@ import com.google.gson.JsonPrimitive
 import com.mapbox.geojson.Feature
 import com.mapbox.geojson.FeatureCollection
 import com.mapbox.geojson.LineString
+import com.mapbox.geojson.MultiLineString
 import com.mapbox.geojson.Point
+import com.mapbox.geojson.Polygon
 import com.mapbox.maps.MapboxExperimental
-import com.mapbox.maps.MapboxMap
-import com.mapbox.maps.extension.compose.MapEffect
 import com.mapbox.maps.extension.compose.MapboxMapComposable
 import com.mapbox.maps.extension.compose.annotation.generated.PointAnnotation
 import com.mapbox.maps.extension.compose.annotation.generated.PointAnnotationGroup
 import com.mapbox.maps.extension.compose.annotation.rememberIconImage
 import com.mapbox.maps.extension.compose.style.ColorValue
 import com.mapbox.maps.extension.compose.style.DoubleValue
-import com.mapbox.maps.extension.compose.style.PointListValue
 import com.mapbox.maps.extension.compose.style.layers.generated.LineCapValue
 import com.mapbox.maps.extension.compose.style.layers.generated.LineJoinValue
 import com.mapbox.maps.extension.compose.style.layers.generated.LineLayer
 import com.mapbox.maps.extension.compose.style.layers.generated.LineLayerState
-import com.mapbox.maps.extension.compose.style.layers.generated.RasterLayer
-import com.mapbox.maps.extension.compose.style.layers.generated.RasterLayerState
+import com.mapbox.maps.extension.compose.style.layers.generated.FillLayer
+import com.mapbox.maps.extension.compose.style.layers.generated.FillLayerState
 import com.mapbox.maps.extension.compose.style.sources.GeoJSONData
 import com.mapbox.maps.extension.compose.style.sources.generated.GeoJsonSourceState
-import com.mapbox.maps.extension.compose.style.sources.generated.rememberImageSourceState
+import com.mapbox.maps.extension.style.expressions.generated.Expression
 import com.mapbox.maps.extension.style.layers.properties.generated.IconAnchor
-import com.mapbox.maps.extension.style.sources.generated.ImageSource
-import com.mapbox.maps.extension.style.sources.getSourceAs
-import com.mapbox.maps.extension.style.sources.updateImage
 import com.mapbox.maps.plugin.annotation.generated.PointAnnotationOptions
 import com.what3words.components.compose.maps.W3WMapDefaults
 import com.what3words.components.compose.maps.extensions.contains
 import com.what3words.components.compose.maps.extensions.id
+import com.what3words.components.compose.maps.extensions.toGridSegments
 import com.what3words.components.compose.maps.models.W3WMarker
 import com.what3words.components.compose.maps.models.W3WMarkerColor
 import com.what3words.components.compose.maps.state.W3WMapState
-import com.what3words.components.compose.maps.utils.getFillGridMarkerBitmap
 import com.what3words.components.compose.maps.utils.getMarkerBitmap
 import com.what3words.components.compose.maps.utils.getPinBitmap
 import com.what3words.core.types.domain.W3WAddress
 import com.what3words.core.types.geometry.W3WCoordinates
+import com.what3words.core.types.geometry.W3WRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toPersistentList
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Main drawer component for rendering what3words elements on a Mapbox map.
@@ -103,59 +99,36 @@ fun W3WMapBoxDrawer(
         }
 
         /**
-         * Optimized marker rendering for W3WMapBoxDrawer.
+         * Pins (zoomed out) accumulate as the camera brings markers into view. The pin group
+         * deletes and recreates every pin whenever its list changes, so the list only grows as
+         * new markers come into view and never resets while zooming.
          *
-         * This implementation provides an efficient way to render markers on a map, optimizing for
-         * performance and responsiveness, especially when dealing with a large number of markers.
-         *
-         * Key features:
-         * 1. Progressive marker accumulation: Markers are added to the visible set gradually,
-         *    reducing the workload in any single frame and improving responsiveness.
-         * 2. Zoom level sensitivity: At high zoom levels (>= 19f), the visible marker set is reset,
-         *    ensuring smooth transitions between zoom in and zoom out drawer.
-         * 3. Efficient recomposition: Uses remember and derivedStateOf to minimize unnecessary
-         *    recompositions and calculations.
-         *
-         * The algorithm works as follows:
-         * - If markers exist, it starts accumulating visible markers based on the current camera bounds.
-         * - It keeps track of whether all markers have been drawn to avoid unnecessary calculations.
-         * - At zoomLevelThreshold, it resets the process to ensure the smooth transition between zoom in and zoom out drawers.
-         * - It only adds new markers that are both within the camera bounds and not already visible.
-         * - Once all markers are drawn, it stops the accumulation process to save resources.
+         * Filled squares (zoomed in) are a single layer over one data source, so they take every
+         * marker and do not depend on the camera at all.
          */
         if (state.markers.isNotEmpty()) {
-            val zoomLevelThreshold =
-                mapConfig.gridLineConfig.zoomSwitchLevel - 2f // buffer 2 zoom levels to ensure it can start calculate the visible markers on time before switching to zoom in drawer.
+            val drawZoomIn = cameraState.getZoomLevel() >= mapConfig.gridLineConfig.zoomSwitchLevel
             var visibleMarkers by remember {
                 mutableStateOf<ImmutableList<W3WMarker>>(
                     persistentListOf()
                 )
             }
 
-            LaunchedEffect(cameraState.gridBound, state.markers, cameraState.getZoomLevel()) {
-                visibleMarkers = if (cameraState.getZoomLevel() >= zoomLevelThreshold) {
-                    persistentListOf()
-                } else {
-                    visibleMarkers.filter { it in state.markers }.toImmutableList()
-                }
-
-                if (visibleMarkers.size < state.markers.size) {
-                    val cameraBound = cameraState.gridBound
-                    if (cameraBound != null) {
-                        val newVisibleMarkers = state.markers.filter {
-                            cameraBound.contains(it.center) && it !in visibleMarkers
-                        }
-
-                        visibleMarkers = (visibleMarkers + newVisibleMarkers).toImmutableList()
-                    }
-                }
+            LaunchedEffect(cameraState.gridBound, state.markers) {
+                val current = state.markers.toHashSet()
+                val kept = visibleMarkers.filter { it in current }
+                val keptSet = kept.toHashSet()
+                val added = cameraState.gridBound?.let { bound ->
+                    state.markers.filter { bound.contains(it.center) && it !in keptSet }
+                }.orEmpty()
+                visibleMarkers = (kept + added).toImmutableList()
             }
 
             W3WMapBoxDrawMarkers(
                 defaultMarkerColor = mapColor.markerColors.defaultMarkerColor,
                 zoomLevel = cameraState.getZoomLevel(),
                 zoomSwitchLevel = mapConfig.gridLineConfig.zoomSwitchLevel,
-                markers = visibleMarkers,
+                markers = if (drawZoomIn) state.markers else visibleMarkers,
                 selectedAddress = state.selectedAddress,
                 onMarkerClicked = onMarkerClicked
             )
@@ -188,8 +161,8 @@ fun W3WMapBoxDrawer(
  * This composable draws the what3words grid overlay consisting of horizontal and vertical
  * lines that form the what3words square boundaries.
  *
- * @param verticalLines List of coordinates representing vertical grid lines
- * @param horizontalLines List of coordinates representing horizontal grid lines
+ * @param verticalLines Vertical grid line endpoints, each consecutive pair being one line
+ * @param horizontalLines Horizontal grid line endpoints, each consecutive pair being one line
  * @param gridLineColor Color to use when drawing the grid lines
  * @param gridLineWidth Width of the rendered grid lines
  * @param onGridDrawn Callback invoked after grid lines are rendered
@@ -213,8 +186,10 @@ fun W3WMapBoxDrawGridLines(
                 FeatureCollection.fromFeatures(
                     listOf(
                         Feature.fromGeometry(
-                            LineString.fromLngLats(
-                                verticalLines.map { Point.fromLngLat(it.lng, it.lat) }
+                            MultiLineString.fromLngLats(
+                                verticalLines.toGridSegments().map { segment ->
+                                    segment.map { Point.fromLngLat(it.lng, it.lat) }
+                                }
                             )
                         )
                     )
@@ -231,8 +206,10 @@ fun W3WMapBoxDrawGridLines(
                 FeatureCollection.fromFeatures(
                     listOf(
                         Feature.fromGeometry(
-                            LineString.fromLngLats(
-                                horizontalLines.map { Point.fromLngLat(it.lng, it.lat) }
+                            MultiLineString.fromLngLats(
+                                horizontalLines.toGridSegments().map { segment ->
+                                    segment.map { Point.fromLngLat(it.lng, it.lat) }
+                                }
                             )
                         )
                     )
@@ -356,6 +333,9 @@ fun W3WMapBoxDrawMarkers(
         }
     }
 
+    // Hoisted above the branch so crossing the grid level does not redraw every pin bitmap.
+    val pinBitmapCache = remember { mutableMapOf<Long, Bitmap>() }
+
     if (drawZoomIn.value) {
         DrawZoomInMarkers(
             defaultMarkerColor,
@@ -366,6 +346,7 @@ fun W3WMapBoxDrawMarkers(
         DrawZoomOutMarkers(
             defaultMarkerColor,
             zoomOutMarkers.value,
+            pinBitmapCache,
             onMarkerClicked,
         )
     }
@@ -387,14 +368,12 @@ fun W3WMapBoxDrawMarkers(
 private fun DrawZoomOutMarkers(
     defaultMarkerColor: W3WMarkerColor,
     markers: ImmutableList<W3WMarker>,
+    bitmapCache: MutableMap<Long, Bitmap>,
     onMarkerClicked: (W3WMarker) -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val currentOnMarkerClicked by rememberUpdatedState(onMarkerClicked)
-
-    // Map of cached bitmap with key is the ID of the W3WColor
-    val bitmapCache = remember { mutableMapOf<Long, Bitmap>() }
 
     val markersBySquareId by remember(markers) {
         mutableStateOf(markers.groupBy { it.square.id })
@@ -438,9 +417,10 @@ private fun DrawZoomOutMarkers(
 /**
  * Renders markers on a Mapbox map when zoomed in.
  *
- * This composable draws filled markers at a higher zoom level, using raster image overlays to
- * highlight entire what3words squares. When multiple markers share the same square,
- * it uses a default color to indicate multiple points of interest.
+ * Every square is drawn by one fill layer (its colour) and one line layer (its slashes), each
+ * over a single data source. A layer per square made the map add hundreds of sources at once
+ * when crossing the grid level, which froze it and kept it from ever going idle.
+ * When multiple markers share the same square, it uses a default color.
  *
  * @param defaultMarkerColor The default color to use for squares with multiple markers
  * @param markers The list of markers to display on the map
@@ -453,87 +433,137 @@ private fun DrawZoomInMarkers(
     markers: ImmutableList<W3WMarker>,
     onMarkerClicked: (W3WMarker) -> Unit
 ) {
-    val context = LocalContext.current
-    val density = LocalDensity.current.density
     val currentOnMarkerClicked by rememberUpdatedState(onMarkerClicked)
+    val currentMarkers by rememberUpdatedState(markers)
 
-    // Map of cached bitmap with key is the ID of the W3WColor
-    val bitmapCache = remember { mutableMapOf<Long, Bitmap>() }
+    val squaresSource = remember { GeoJsonSourceState(sourceId = ZOOM_IN_SQUARES_SOURCE_ID) }
+    val slashesSource = remember { GeoJsonSourceState(sourceId = ZOOM_IN_SLASHES_SOURCE_ID) }
 
-    val markersBySquareId by remember(markers) {
-        mutableStateOf(markers.groupBy { it.square.id })
+    LaunchedEffect(markers, defaultMarkerColor) {
+        val squares = ArrayList<Feature>()
+        val slashes = ArrayList<Feature>()
+        markers.groupBy { it.square.id }.forEach { (squareId, squareMarkers) ->
+            val color = if (squareMarkers.size == 1) squareMarkers.first().color else defaultMarkerColor
+            val square = squareMarkers.first().square
+            squares += square.toSquareFeature(squareId, color)
+            slashes += square.toSlashFeatures(color)
+        }
+        squaresSource.data = GeoJSONData(squares)
+        slashesSource.data = GeoJSONData(slashes)
     }
 
-    markersBySquareId.forEach { (squareId, markers) ->
-        val color =
-            if (markers.size == 1) markers.first().color else defaultMarkerColor
-
-        val bitmap = bitmapCache.getOrPut(color.id) {
-            getFillGridMarkerBitmap(
-                context,
-                density,
-                color
-            )
-        }
-
-        val marker = markers.first() // Get the information from the first marker in the list
-        key(squareId) {
-            val currentMarker by rememberUpdatedState(marker)
-
-            RasterLayer(
-                layerId = remember { squareId.toString() },
-                sourceState = rememberImageSourceState(sourceId = squareId.toString()) {
-                    coordinates = PointListValue(
-                        Point.fromLngLat(marker.square.southwest.lng, marker.square.northeast.lat),
-                        Point.fromLngLat(marker.square.northeast.lng, marker.square.northeast.lat),
-                        Point.fromLngLat(marker.square.northeast.lng, marker.square.southwest.lat),
-                        Point.fromLngLat(marker.square.southwest.lng, marker.square.southwest.lat)
-                    )
-                },
-                rasterLayerState = remember {
-                    RasterLayerState().apply {
-                        rasterEmissiveStrength = DoubleValue(1.0)
-                        interactionsState.onClicked { _, _ ->
-                            currentOnMarkerClicked(currentMarker)
-                            true
-                        }
-                    }
+    FillLayer(
+        sourceState = squaresSource,
+        layerId = ZOOM_IN_SQUARES_LAYER_ID,
+        fillLayerState = remember {
+            FillLayerState().apply {
+                fillColor = ColorValue(Expression.toColor(Expression.get(PROPERTY_BACKGROUND)))
+                fillEmissiveStrength = DoubleValue(1.0)
+                interactionsState.onClicked { feature, _ ->
+                    val squareId = feature.originalFeature.getStringProperty(PROPERTY_SQUARE_ID)
+                    val marker = currentMarkers.firstOrNull { it.square.id.toString() == squareId }
+                    marker?.let(currentOnMarkerClicked)
+                    marker != null
                 }
-            )
-
-            // The image source state has no bitmap property, so the image is set on the native
-            // source. Keyed per square so an inserted square never inherits another's effect.
-            MapEffect(squareId, bitmap) { mapView ->
-                mapView.mapboxMap.updateImageSource(squareId.toString(), bitmap)
             }
         }
+    )
+
+    LineLayer(
+        sourceState = slashesSource,
+        layerId = ZOOM_IN_SLASHES_LAYER_ID,
+        lineLayerState = remember {
+            LineLayerState().apply {
+                lineColor = ColorValue(Expression.toColor(Expression.get(PROPERTY_SLASH)))
+                lineCap = LineCapValue.ROUND
+                lineEmissiveStrength = DoubleValue(1.0)
+                lineOcclusionOpacity = DoubleValue(0.0)
+                // A square's on-screen size doubles with every zoom level, so the slash width
+                // (stored at zoom 0) does too.
+                lineWidth = DoubleValue(
+                    Expression.interpolate {
+                        exponential { literal(2.0) }
+                        zoom()
+                        stop {
+                            literal(0.0)
+                            get(PROPERTY_SLASH_WIDTH)
+                        }
+                        stop {
+                            literal(MAX_ZOOM)
+                            product {
+                                get(PROPERTY_SLASH_WIDTH)
+                                literal(2.0.pow(MAX_ZOOM))
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    )
+}
+
+private fun W3WRectangle.toSquareFeature(squareId: Long, color: W3WMarkerColor): Feature {
+    val ring = listOf(
+        Point.fromLngLat(southwest.lng, northeast.lat),
+        Point.fromLngLat(northeast.lng, northeast.lat),
+        Point.fromLngLat(northeast.lng, southwest.lat),
+        Point.fromLngLat(southwest.lng, southwest.lat),
+        Point.fromLngLat(southwest.lng, northeast.lat),
+    )
+    return Feature.fromGeometry(Polygon.fromLngLats(listOf(ring))).apply {
+        // As a string: a Long id does not survive the double that GeoJSON numbers become.
+        addStringProperty(PROPERTY_SQUARE_ID, squareId.toString())
+        addStringProperty(PROPERTY_BACKGROUND, color.background.toCssRgba())
     }
 }
 
 /**
- * Sets [bitmap] on the image source [sourceId]. A source declared in the same composition may
- * not be on the style yet, so this waits for it to be added rather than skipping the update.
+ * The three slashes of the filled-square marker, as lines in the square's own coordinates.
+ * The geometry follows `path_fill_grid_marker_slashes` (a 32-unit box): each slash is a capsule,
+ * drawn here as its centre line with a round cap.
  */
-private suspend fun MapboxMap.updateImageSource(sourceId: String, bitmap: Bitmap) {
-    val source = getSourceAs<ImageSource>(sourceId) ?: run {
-        awaitSourceAdded(sourceId)
-        getSourceAs<ImageSource>(sourceId)
+private fun W3WRectangle.toSlashFeatures(color: W3WMarkerColor): List<Feature> {
+    val width = northeast.lng - southwest.lng
+    val height = northeast.lat - southwest.lat
+    fun point(x: Double, y: Double) = Point.fromLngLat(
+        southwest.lng + width * x / SLASH_BOX,
+        northeast.lat - height * y / SLASH_BOX,
+    )
+    // Logical pixels at zoom 0: the map is 512 px wide at zoom 0 and spans 360 degrees.
+    val slashWidth = width / 360.0 * MAPBOX_TILE_SIZE * SLASH_WIDTH / SLASH_BOX
+    val slash = color.slash.toCssRgba()
+    return SLASH_CENTRE_LINES.map { (top, bottom) ->
+        Feature.fromGeometry(
+            LineString.fromLngLats(listOf(point(top.first, top.second), point(bottom.first, bottom.second)))
+        ).apply {
+            addStringProperty(PROPERTY_SLASH, slash)
+            addNumberProperty(PROPERTY_SLASH_WIDTH, slashWidth)
+        }
     }
-    source?.updateImage(bitmap)
 }
 
-private suspend fun MapboxMap.awaitSourceAdded(sourceId: String) {
-    suspendCancellableCoroutine { continuation ->
-        val subscription = subscribeSourceAdded { event ->
-            if (event.sourceId == sourceId && continuation.isActive) continuation.resume(Unit)
-        }
-        continuation.invokeOnCancellation { subscription.cancel() }
-        // The source may have been added between the caller's lookup and the subscription.
-        if (getSourceAs<ImageSource>(sourceId) != null && continuation.isActive) {
-            continuation.resume(Unit)
-        }
-    }
-}
+private fun Color.toCssRgba(): String =
+    "rgba(${(red * 255).roundToInt()}, ${(green * 255).roundToInt()}, ${(blue * 255).roundToInt()}, $alpha)"
+
+private const val ZOOM_IN_SQUARES_SOURCE_ID = "w3w-zoom-in-squares-source"
+private const val ZOOM_IN_SLASHES_SOURCE_ID = "w3w-zoom-in-slashes-source"
+private const val ZOOM_IN_SQUARES_LAYER_ID = "w3w-zoom-in-squares-layer"
+private const val ZOOM_IN_SLASHES_LAYER_ID = "w3w-zoom-in-slashes-layer"
+private const val PROPERTY_SQUARE_ID = "squareId"
+private const val PROPERTY_BACKGROUND = "background"
+private const val PROPERTY_SLASH = "slash"
+private const val PROPERTY_SLASH_WIDTH = "slashWidth"
+private const val MAPBOX_TILE_SIZE = 512.0
+private const val MAX_ZOOM = 24.0
+private const val SLASH_BOX = 32.0
+private const val SLASH_WIDTH = 2.07
+
+// Top and bottom centre points of each slash, in the 32-unit box of the marker path.
+private val SLASH_CENTRE_LINES = listOf(
+    (12.83 to 10.78) to (9.03 to 21.21),
+    (17.89 to 10.79) to (14.09 to 21.22),
+    (22.97 to 10.79) to (19.17 to 21.21),
+)
 
 /**
  * Renders a selected what3words address when zoomed out.

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -26,6 +27,7 @@ import com.google.maps.android.compose.Polyline
 import com.what3words.components.compose.maps.W3WMapDefaults
 import com.what3words.components.compose.maps.extensions.contains
 import com.what3words.components.compose.maps.extensions.id
+import com.what3words.components.compose.maps.extensions.toGridPaths
 import com.what3words.components.compose.maps.mapper.toGoogleLatLng
 import com.what3words.components.compose.maps.models.W3WMarker
 import com.what3words.components.compose.maps.models.W3WMarkerColor
@@ -81,51 +83,37 @@ fun W3WGoogleMapDrawer(
 
 
         /**
-         * Optimized marker rendering for W3WGoogleMapDrawer.
+         * Pins (zoomed out) accumulate as the camera brings markers into view, so moving the
+         * camera only ever adds pins. Filled squares (zoomed in) are the markers inside the
+         * current grid bound only, which keeps the number of ground overlays small.
          *
-         * This implementation provides an efficient way to render markers on a map, optimizing for
-         * performance and responsiveness, especially when dealing with a large number of markers.
-         *
-         * Key features:
-         * 1. Progressive marker accumulation: Markers are added to the visible set gradually,
-         *    reducing the workload in any single frame and improving responsiveness.
-         * 2. Zoom level sensitivity: At high zoom levels (>= 19f), the visible marker set is reset,
-         *    ensuring smooth transitions between zoom in and zoom out drawer.
-         * 3. Efficient recomposition: Uses remember and derivedStateOf to minimize unnecessary
-         *    recompositions and calculations.
-         *
-         * The algorithm works as follows:
-         * - If markers exist, it starts accumulating visible markers based on the current camera bounds.
-         * - It keeps track of whether all markers have been drawn to avoid unnecessary calculations.
-         * - At zoomLevelThreshold, it resets the process to ensure the smooth transition between zoom in and zoom out drawers.
-         * - It only adds new markers that are both within the camera bounds and not already visible.
-         * - Once all markers are drawn, it stops the accumulation process to save resources.
+         * Each pin and square is keyed by its square id, so a marker entering or leaving the list
+         * never hands its native object, position or colour to a neighbour.
          */
         if (state.markers.isNotEmpty()) {
-            val zoomLevelThreshold =
-                mapConfig.gridLineConfig.zoomSwitchLevel - 2f // buffer 2 zoom levels to ensure it can start calculate the visible markers on time before switching to zoom in drawer.
+            val drawZoomIn = cameraState.getZoomLevel() >= mapConfig.gridLineConfig.zoomSwitchLevel
             var visibleMarkers by remember {
                 mutableStateOf<ImmutableList<W3WMarker>>(
                     persistentListOf()
                 )
             }
 
-            LaunchedEffect(cameraState.gridBound, state.markers, cameraState.getZoomLevel()) {
-                visibleMarkers = if (cameraState.getZoomLevel() >= zoomLevelThreshold) {
-                    persistentListOf()
+            LaunchedEffect(cameraState.gridBound, state.markers) {
+                val current = state.markers.toHashSet()
+                val kept = visibleMarkers.filter { it in current }
+                val keptSet = kept.toHashSet()
+                val added = cameraState.gridBound?.let { bound ->
+                    state.markers.filter { bound.contains(it.center) && it !in keptSet }
+                }.orEmpty()
+                visibleMarkers = (kept + added).toImmutableList()
+            }
+
+            val markersInBound = remember(state.markers, cameraState.gridBound, drawZoomIn) {
+                val bound = cameraState.gridBound
+                if (drawZoomIn && bound != null) {
+                    state.markers.filter { bound.contains(it.center) }.toImmutableList()
                 } else {
-                    visibleMarkers.filter { it in state.markers }.toImmutableList()
-                }
-
-                if (visibleMarkers.size < state.markers.size) {
-                    val cameraBound = cameraState.gridBound
-                    if (cameraBound != null) {
-                        val newVisibleMarkers = state.markers.filter {
-                            cameraBound.contains(it.center) && it !in visibleMarkers
-                        }
-
-                        visibleMarkers = (visibleMarkers + newVisibleMarkers).toImmutableList()
-                    }
+                    persistentListOf()
                 }
             }
 
@@ -134,7 +122,7 @@ fun W3WGoogleMapDrawer(
                 defaultMarkerColor = mapColor.markerColors.defaultMarkerColor,
                 zoomLevel = cameraState.getZoomLevel(),
                 zoomSwitchLevel = mapConfig.gridLineConfig.zoomSwitchLevel,
-                markers = visibleMarkers,
+                markers = if (drawZoomIn) markersInBound else visibleMarkers,
                 selectedAddress = state.selectedAddress,
                 onMarkerClicked = onMarkerClicked
             )
@@ -167,8 +155,8 @@ fun W3WGoogleMapDrawer(
  * horizontal and vertical lines that form the what3words square boundaries. The grid lines
  * provide visual reference for the what3words addressing system's geographic divisions.
  *
- * @param verticalLines List of coordinates representing vertical grid lines
- * @param horizontalLines List of coordinates representing horizontal grid lines
+ * @param verticalLines Vertical grid line endpoints, each consecutive pair being one line
+ * @param horizontalLines Horizontal grid line endpoints, each consecutive pair being one line
  * @param gridLineColor Color to use when drawing the grid lines
  * @param gridLineWidth Width of the rendered grid lines
  * @param onGridDrawn Callback invoked after grid lines are rendered
@@ -184,33 +172,25 @@ fun W3WGoogleMapDrawGridLines(
 ) {
     val currentOnGridDrawn by rememberUpdatedState(onGridDrawn)
 
-    val horizontalPolylines = remember(horizontalLines) {
-        horizontalLines.map { LatLng(it.lat, it.lng) }
-    }
-
-    val verticalPolylines = remember(verticalLines) {
-        verticalLines.map { LatLng(it.lat, it.lng) }
+    val gridPolylines = remember(horizontalLines, verticalLines) {
+        (horizontalLines.toGridPaths() + verticalLines.toGridPaths()).map { path ->
+            path.map { LatLng(it.lat, it.lng) }
+        }
     }
 
     LaunchedEffect(Unit) {
         currentOnGridDrawn?.invoke()
     }
 
-    Polyline(
-        points = horizontalPolylines,
-        color = gridLineColor,
-        width = gridLineWidth.toFloatPx(),
-        clickable = false,
-        zIndex = 1f
-    )
-
-    Polyline(
-        points = verticalPolylines,
-        color = gridLineColor,
-        width = gridLineWidth.toFloatPx(),
-        clickable = false,
-        zIndex = 1f
-    )
+    gridPolylines.forEach { points ->
+        Polyline(
+            points = points,
+            color = gridLineColor,
+            width = gridLineWidth.toFloatPx(),
+            clickable = false,
+            zIndex = 1f
+        )
+    }
 }
 
 
@@ -401,16 +381,22 @@ fun W3WGoogleMapDrawMarkers(
         }
     }
 
+    // Hoisted above the branch so crossing the grid level does not redraw every bitmap.
+    val squareBitmapCache = remember { mutableMapOf<Long, BitmapDescriptor>() }
+    val pinBitmapCache = remember { mutableMapOf<Long, BitmapDescriptor>() }
+
     if (drawZoomIn.value) {
         DrawZoomInMarkers(
             defaultMarkerColor = defaultMarkerColor,
             markers = markers,
+            bitmapCache = squareBitmapCache,
             onMarkerClicked = onMarkerClicked
         )
     } else {
         DrawZoomOutMarkers(
             defaultMarkerColor = defaultMarkerColor,
             markers = zoomOutMarkers.value,
+            bitmapCache = pinBitmapCache,
             onMarkerClicked = onMarkerClicked
         )
     }
@@ -431,19 +417,17 @@ fun W3WGoogleMapDrawMarkers(
 private fun DrawZoomInMarkers(
     defaultMarkerColor: W3WMarkerColor,
     markers: ImmutableList<W3WMarker>,
+    bitmapCache: MutableMap<Long, BitmapDescriptor>,
     onMarkerClicked: (W3WMarker) -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
 
-    // Map of cached bitmap with key is the ID of the W3WColor
-    val bitmapCache = remember { mutableMapOf<Long, BitmapDescriptor>() }
-
     val markersBySquareId by remember(markers) {
         mutableStateOf(markers.groupBy { it.square.id })
     }
 
-    markersBySquareId.forEach { (_, markers) ->
+    markersBySquareId.forEach { (squareId, markers) ->
         val color =
             if (markers.size == 1) markers.first().color else defaultMarkerColor
 
@@ -458,22 +442,24 @@ private fun DrawZoomInMarkers(
         }
 
         val marker = markers.first() // Get the information from the first marker in the list
-        GroundOverlay(
-            position = GroundOverlayPosition.create(
-                LatLngBounds(
-                    LatLng(
-                        marker.square.southwest.lat,
-                        marker.square.southwest.lng
-                    ),
-                    LatLng(marker.square.northeast.lat, marker.square.northeast.lng)
-                )
-            ),
-            image = icon,
-            onClick = {
-                onMarkerClicked(marker)
-            },
-            clickable = true
-        )
+        key(squareId) {
+            GroundOverlay(
+                position = GroundOverlayPosition.create(
+                    LatLngBounds(
+                        LatLng(
+                            marker.square.southwest.lat,
+                            marker.square.southwest.lng
+                        ),
+                        LatLng(marker.square.northeast.lat, marker.square.northeast.lng)
+                    )
+                ),
+                image = icon,
+                onClick = {
+                    onMarkerClicked(marker)
+                },
+                clickable = true
+            )
+        }
     }
 }
 
@@ -493,20 +479,18 @@ private fun DrawZoomInMarkers(
 private fun DrawZoomOutMarkers(
     defaultMarkerColor: W3WMarkerColor,
     markers: ImmutableList<W3WMarker>,
+    bitmapCache: MutableMap<Long, BitmapDescriptor>,
     onMarkerClicked: (W3WMarker) -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val currentOnMarkerClicked by rememberUpdatedState(onMarkerClicked)
 
-    // Map of cached bitmap with key is the ID of the W3WColor
-    val bitmapCache = remember { mutableMapOf<Long, BitmapDescriptor>() }
-
     val markersBySquareId by remember(markers) {
         mutableStateOf(markers.groupBy { it.square.id })
     }
 
-    markersBySquareId.forEach { (_, markers) ->
+    markersBySquareId.forEach { (squareId, markers) ->
         val color =
             if (markers.size == 1) markers.first().color else defaultMarkerColor
 
@@ -521,18 +505,20 @@ private fun DrawZoomOutMarkers(
             )
         }
 
-        val position = LatLng(marker.center.lat, marker.center.lng)
-        val state = rememberUpdatedMarkerState(position)
+        key(squareId) {
+            val position = LatLng(marker.center.lat, marker.center.lng)
+            val state = rememberUpdatedMarkerState(position)
 
-        Marker(
-            state = state,
-            icon = icon,
-            onClick = {
-                currentOnMarkerClicked(marker)
-                true
-            },
-            anchor = Offset(0.5f, 0.5f)
-        )
+            Marker(
+                state = state,
+                icon = icon,
+                onClick = {
+                    currentOnMarkerClicked(marker)
+                    true
+                },
+                anchor = Offset(0.5f, 0.5f)
+            )
+        }
     }
 }
 
